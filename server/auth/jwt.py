@@ -484,7 +484,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
 
 
 class EndUserKeysUnavailable(AuthUnavailable):
-    """An end-user issuer's JWKS has not been fetched in this process yet."""
+    """An end-user issuer's JWKS has not been fetched or its snapshot is stale."""
 
 
 def _end_user_key(token: str) -> tuple[str, EndUserIssuer, Any] | None:
@@ -505,11 +505,13 @@ def _end_user_key(token: str) -> tuple[str, EndUserIssuer, Any] | None:
         return None
     spec = issuers[iss]
     found = spec.keys.get(kid) if isinstance(kid, str) else None
-    if found is None and isinstance(kid, str):
+    if found is None and isinstance(kid, str) and spec.jwks_url:
+        if not end_user_keys.loaded(iss):
+            raise EndUserKeysUnavailable(f"the keys of {iss!r} are not fetched yet; retry shortly")
+        if end_user_keys.stale(iss):
+            raise EndUserKeysUnavailable(f"the keys of {iss!r} are stale; retry shortly")
         found = end_user_keys.key(iss, kid)
     if found is None:
-        if spec.jwks_url and not end_user_keys.loaded(iss):
-            raise EndUserKeysUnavailable(f"the keys of {iss!r} are not fetched yet; retry shortly")
         raise TokenError(f"token kid {kid!r} is not a key of {iss!r}")
     return iss, spec, found
 

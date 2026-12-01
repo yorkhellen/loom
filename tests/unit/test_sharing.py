@@ -1334,9 +1334,10 @@ def test_an_end_user_issuer_s_keys_come_from_its_jwks(monkeypatch: pytest.Monkey
     try:
         with pytest.raises(AuthUnavailable):
             verify_token(_token())
-        end_user_keys._keys[end_user_issuer.ISSUER] = {
-            end_user_issuer.KID: load_pem_public_key(_PUBLIC.encode())
-        }
+        end_user_keys._snapshots[end_user_issuer.ISSUER] = end_user_keys._Snapshot(
+            {end_user_issuer.KID: load_pem_public_key(_PUBLIC.encode())},
+            end_user_keys._now(),
+        )
         assert verify_token(_token()).subject == "user:u-1"
     finally:
         end_user_keys.clear()
@@ -1508,9 +1509,10 @@ def test_a_failed_first_jwks_fetch_is_retried_within_seconds(
         asked.append(_k)
         fetches += 1
         if fetches == 2:  # the retry lands
-            end_user_keys._keys[end_user_issuer.ISSUER] = {
-                end_user_issuer.KID: load_pem_public_key(_PUBLIC.encode())
-            }
+            end_user_keys._snapshots[end_user_issuer.ISSUER] = end_user_keys._Snapshot(
+                {end_user_issuer.KID: load_pem_public_key(_PUBLIC.encode())},
+                end_user_keys._now(),
+            )
         if fetches == 3:
             raise _Done
 
@@ -1604,8 +1606,8 @@ def test_a_fetched_key_that_is_a_federated_one_is_dropped_and_issuers_fetch_side
         def raise_for_status(self) -> None:
             return None
 
-        def json(self) -> dict[str, str]:
-            return {"url": self.url}
+        def json(self) -> dict[str, Any]:
+            return {"url": self.url, "keys": [{"kid": "fixture"}]}
 
     class _Client:
         def __init__(self, **_k: Any) -> None:
@@ -1621,7 +1623,7 @@ def test_a_fetched_key_that_is_a_federated_one_is_dropped_and_issuers_fetch_side
             await _fetch_json(url)
             return _Response(url)
 
-    def _from_dict(body: dict[str, str]) -> _Set:
+    def _from_dict(body: dict[str, Any]) -> _Set:
         if "a.example" in body["url"]:
             return _Set([_Key(end_user_issuer.KID, _PUBLIC), _Key("leaked", other_public)])
         return _Set([_Key("b-1", _PUBLIC)])
@@ -1666,7 +1668,9 @@ def test_an_issuer_that_never_loads_leaves_the_others_on_their_period(
 
     async def _refresh(**kw: Any) -> None:
         asked.append(kw)
-        end_user_keys._keys[end_user_issuer.ISSUER] = {}  # the live one is loaded
+        end_user_keys._snapshots[end_user_issuer.ISSUER] = end_user_keys._Snapshot(
+            {}, end_user_keys._now()
+        )  # the live one is loaded
         if len(asked) == 6:
             raise _Done
 
@@ -1674,7 +1678,9 @@ def test_an_issuer_that_never_loads_leaves_the_others_on_their_period(
     monkeypatch.setattr(end_user_keys.asyncio, "sleep", _sleep)
     monkeypatch.setattr(end_user_keys, "refresh", _refresh)
     end_user_keys.clear()
-    end_user_keys._keys[end_user_issuer.ISSUER] = {}
+    end_user_keys._snapshots[end_user_issuer.ISSUER] = end_user_keys._Snapshot(
+        {}, end_user_keys._now()
+    )
 
     async def _run() -> None:
         with pytest.raises(_Done):

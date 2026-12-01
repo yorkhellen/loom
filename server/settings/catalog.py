@@ -491,6 +491,9 @@ class AuthSettings(BaseModel):
     # Seconds between fetches of each end-user issuer's `jwks_url`; a key it
     # rotates in is honoured from the next fetch.
     jwt_end_user_jwks_refresh_seconds: float = Field(default=300.0, ge=10.0)
+    # Oldest fetched end-user JWKS trusted, seconds; must exceed the refresh
+    # interval. Past it, tokens needing fetched keys receive a retryable 503.
+    jwt_end_user_jwks_max_stale_seconds: float = Field(default=600.0, gt=0, allow_inf_nan=False)
 
     def end_user_issuers(self) -> dict[str, EndUserIssuer]:
         """issuer → what it may sign. Empty when none set."""
@@ -558,6 +561,15 @@ class AuthSettings(BaseModel):
     def _check_gateway_keys(self) -> AuthSettings:
         """A malformed gateway key map fails here, not on the first RS256 token."""
         self.jwt_public_key_map()
+        return self
+
+    @model_validator(mode="after")
+    def _check_end_user_jwks_staleness(self) -> AuthSettings:
+        if self.jwt_end_user_jwks_max_stale_seconds <= self.jwt_end_user_jwks_refresh_seconds:
+            raise ValueError(
+                "LOOM_JWT_END_USER_JWKS_MAX_STALE_SECONDS must be larger than "
+                "LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS"
+            )
         return self
 
     @model_validator(mode="after")

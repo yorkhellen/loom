@@ -911,6 +911,10 @@ settings:
   # honoured from the next fetch. [restart]
   # jwt_end_user_jwks_refresh_seconds: 300.0
 
+  # Oldest fetched end-user JWKS trusted, seconds; must exceed the refresh interval.
+  # Past it, tokens needing fetched keys receive a retryable 503. [restart]
+  # jwt_end_user_jwks_max_stale_seconds: 600.0
+
   # Kill switch for restricted namespaces. True requires a token naming the namespace
   # and a live direct grant, except registered-repository viewer reads by an unscoped,
   # undelegated, non-impersonating platform administrator. False refuses every

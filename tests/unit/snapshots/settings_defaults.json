@@ -568,6 +568,7 @@
  "instance_heartbeat_seconds": 10.0,
  "jwt_audience": "loom-platform",
  "jwt_end_user_issuers_json": "",
+ "jwt_end_user_jwks_max_stale_seconds": 600.0,
  "jwt_end_user_jwks_refresh_seconds": 300.0,
  "jwt_end_user_max_ttl_seconds": 300,
  "jwt_issuer": "loom",

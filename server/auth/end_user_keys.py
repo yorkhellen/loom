@@ -3,11 +3,12 @@
 memory only.
 
 Each process fetches every such issuer's JWKS at boot and then every
-`jwt_end_user_jwks_refresh_seconds`; a fetch that fails keeps the last keys it
-had. A key the issuer rotates in is honoured from the next fetch, so an issuer
-publishes a new key before it signs with it. Until an issuer's first fetch lands,
-its tokens are answered 503 (retry), never admitted, and that issuer is also
-fetched every 2 s. A fetched key that is also a federated key
+`jwt_end_user_jwks_refresh_seconds`; failed fetches do not renew the snapshot,
+which is trusted for `jwt_end_user_jwks_max_stale_seconds`. A valid empty JWKS
+withdraws all fetched keys. A key the issuer rotates in is honoured from the next
+fetch, so an issuer publishes a new key before it signs with it. Until the first
+fetch lands, tokens needing fetched keys receive a retryable 503, and that issuer
+is also fetched every 2 s. A fetched key that is also a federated key
 (`jwt_public_keys_json`) is dropped: it could sign Loom-shaped tokens.
 """
 
@@ -16,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -25,19 +27,35 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# issuer -> {kid: public key}, from the last fetch that succeeded.
-_keys: dict[str, dict[str, Any]] = {}
+
+@dataclass(frozen=True)
+class _Snapshot:
+    keys: dict[str, Any]
+    fetched_at: float
+
+
+_snapshots: dict[str, _Snapshot] = {}
 _warned: set[str] = set()
 
 
 def loaded(issuer: str) -> bool:
     """Whether a fetch of `issuer`'s JWKS has landed in this process."""
-    return issuer in _keys
+    return issuer in _snapshots
+
+
+def stale(issuer: str) -> bool:
+    """Whether the issuer's last successful fetch is too old to trust."""
+    snapshot = _snapshots.get(issuer)
+    return (
+        snapshot is not None
+        and _now() - snapshot.fetched_at > settings.jwt_end_user_jwks_max_stale_seconds
+    )
 
 
 def key(issuer: str, kid: str) -> Any | None:
     """`issuer`'s public key of `kid` from its last fetched JWKS, or None."""
-    return _keys.get(issuer, {}).get(kid)
+    snapshot = _snapshots.get(issuer)
+    return snapshot.keys.get(kid) if snapshot is not None else None
 
 
 async def refresh(*, unloaded_only: bool = False) -> None:
@@ -59,14 +77,20 @@ async def _fetch(issuer: str, url: str) -> None:
         async with httpx.AsyncClient(timeout=settings.identity_provider_timeout_s) as client:
             response = await client.get(url)
             response.raise_for_status()
-        keys = jwt.PyJWKSet.from_dict(response.json()).keys
+        payload = response.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("keys"), list):
+            raise jwt.PyJWKSetError("JWKS keys must be a list")
+        # PyJWT rejects an empty set, but a valid empty JWKS withdraws all keys.
+        keys = jwt.PyJWKSet.from_dict(payload).keys if payload["keys"] else []
         federated = settings.federated_key_numbers()
         found = {k.key_id: k.key for k in keys if k.key_id}
         shared = sorted(kid for kid, k in found.items() if _numbers(k) in federated)
         if shared:
             log.warning("end-user issuer %r: keys %s are federated keys, dropped", issuer, shared)
-        _keys[issuer] = {kid: k for kid, k in found.items() if kid not in shared}
-    except Exception as e:  # noqa: BLE001 — a failed fetch keeps the last keys
+        _snapshots[issuer] = _Snapshot(
+            {kid: k for kid, k in found.items() if kid not in shared}, _now()
+        )
+    except Exception as e:  # noqa: BLE001 — a failed fetch retains the bounded snapshot
         if issuer not in _warned:
             _warned.add(issuer)
             log.warning("end-user issuer %r: JWKS not fetched: %s", issuer, e)
@@ -81,7 +105,7 @@ def _numbers(key: Any) -> Any:
         return None
 
 
-# Test seam: the loop's clock.
+# Test seam: snapshot age and the refresh loop share a monotonic clock.
 _now = time.monotonic
 
 
@@ -121,5 +145,5 @@ def start_refresh_loop() -> asyncio.Task[None]:
 
 def clear() -> None:
     """Test seam: forget every fetched key."""
-    _keys.clear()
+    _snapshots.clear()
     _warned.clear()

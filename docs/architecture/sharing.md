@@ -139,10 +139,15 @@ decides who may use which agent before it signs one in, so Loom keeps no copy of
 
 An issuer's `orgs` are exact names or `prefix*` patterns, never `*`: one issuer serves the
 orgs of its own deployment, and a stolen key reaches no other. A `jwks_url` is fetched by
-every process at boot and every `LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS` (5 min); a failed
-fetch keeps the last keys, and until the first fetch lands the issuer's tokens are
-answered 503, never admitted, and its fetch is retried every 2 s. A key is never both an
-end user's and a federated one (`LOOM_JWT_PUBLIC_KEYS_JSON`), compared by key, not kid: a
+every process at boot and every `LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS` (5 min). A valid
+empty key list withdraws all fetched keys. A failed fetch keeps the last successful
+snapshot without renewing its age; after `LOOM_JWT_END_USER_JWKS_MAX_STALE_SECONDS`
+(10 min), tokens needing those keys receive a retryable 503 until a successful fetch.
+The stale limit must exceed the refresh interval. Inline keys remain explicitly trusted
+and do not depend on JWKS freshness. Until the first fetch lands the issuer's tokens
+needing fetched keys are answered 503, never admitted, and its fetch is retried every
+2 s. A key is never both an end user's and a federated one (`LOOM_JWT_PUBLIC_KEYS_JSON`),
+compared by key, not kid: a
 federated key verifies Loom-shaped tokens. An issuer rotates by publishing the new key one
 refresh before it signs with it.
 
