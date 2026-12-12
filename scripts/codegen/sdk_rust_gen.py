@@ -491,8 +491,10 @@ class Emitter:
         assignment = f"Some({convert})"
         if field.nullable:
             assignment = f"Some({assignment})"
+        # Preserve the wire field's builder API when its name is an operator.
+        lint = "#[allow(clippy::should_implement_trait)] " if name == "add" else ""
         methods.append(
-            f"pub fn {name}(mut self, {name}: {arg_type}) -> Self {{ "
+            f"{lint}pub fn {name}(mut self, {name}: {arg_type}) -> Self {{ "
             f"self.{name} = {assignment}; self }}"
         )
         if field.nullable:
