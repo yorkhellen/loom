@@ -150,3 +150,111 @@ func (c *Client) Delete(ctx context.Context, key string) (*DeleteResult, error) 
 	}
 	return &out, nil
 }
+
+// Outcome values for Client.Outcome.
+const (
+	// OutcomePositive adds evidence to the row.
+	OutcomePositive = "positive"
+	// OutcomeNegative records harm and counts toward the auto-quarantine threshold.
+	OutcomeNegative = "negative"
+	// OutcomeUsed adds search-side reinforcement.
+	OutcomeUsed = "used"
+)
+
+// AskOptions are optional fields of memory.ask.
+type AskOptions struct {
+	// TopK caps the candidates recalled for synthesis; zero lets the server use 15.
+	TopK int
+	// MemoryType restricts the read to one type; blank searches every searchable type.
+	MemoryType string
+	// Tags keeps only rows carrying any of these tags.
+	Tags []string
+	// MaxAnswerChars caps the synthesized answer length; zero lets the server decide.
+	MaxAnswerChars int
+	// AllowSynthesis, when false, returns the recalled memories without an answer.
+	AllowSynthesis *bool
+}
+
+// AskResult is what memory.ask answers.
+type AskResult struct {
+	// Answer is the synthesized answer; blank when the server abstained.
+	Answer string `json:"answer"`
+	// Abstain is true when the server answered nothing because the memories did not say.
+	Abstain bool `json:"abstain"`
+	// AbstainReason says why the server abstained, when it did.
+	AbstainReason string `json:"abstain_reason"`
+	// MemoryKeys are the memories the answer drew on, best first.
+	MemoryKeys []string `json:"memory_keys"`
+	// Results are the ranked memories recalled for synthesis, best first; an ask
+	// with AllowSynthesis false returns these without an Answer.
+	Results []SearchHit `json:"results"`
+	// Degraded names each fallback the answer was served from; nil when there was none.
+	Degraded []string `json:"degraded"`
+}
+
+// Ask answers query with a synthesis grounded in the caller's memories: the
+// answer, the keys it drew on, and the ranked recall that fed it. The server
+// abstains (Abstain true, Answer blank) when the memories do not say.
+func (c *Client) Ask(ctx context.Context, query string, opts *AskOptions) (*AskResult, error) {
+	in := struct {
+		identity
+		Query          string   `json:"query"`
+		TopK           int      `json:"top_k,omitempty"`
+		MemoryType     string   `json:"memory_type,omitempty"`
+		Tags           []string `json:"tags,omitempty"`
+		MaxAnswerChars int      `json:"max_answer_chars,omitempty"`
+		AllowSynthesis *bool    `json:"allow_synthesis,omitempty"`
+	}{identity: c.identity, Query: query}
+	if opts != nil {
+		in.TopK, in.MemoryType, in.Tags, in.MaxAnswerChars, in.AllowSynthesis =
+			opts.TopK, opts.MemoryType, opts.Tags, opts.MaxAnswerChars, opts.AllowSynthesis
+	}
+	var out AskResult
+	if err := c.call(ctx, "memory.ask", in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// OutcomeOptions are optional fields of memory.outcome.
+type OutcomeOptions struct {
+	// MemoryID addresses the row by stable id; blank addresses it by Key.
+	MemoryID string
+	// Weight is how many events the outcome counts as; zero uses 1.
+	Weight int
+	// Source names where the outcome was decided; blank lets the server decide.
+	Source string
+}
+
+// OutcomeResult is what memory.outcome answers.
+type OutcomeResult struct {
+	// Recorded is false when no live row of the key was found to record against.
+	Recorded bool `json:"recorded"`
+	// EvidenceCountAfter is the row's evidence count after the outcome applied.
+	EvidenceCountAfter int64 `json:"evidence_count_after"`
+	// Quarantined is true when the outcome quarantined the row.
+	Quarantined bool `json:"quarantined"`
+}
+
+// Outcome records what the caller did with a memory the answer cited, by key:
+// OutcomePositive adds evidence, OutcomeNegative records harm, OutcomeUsed adds
+// search-side reinforcement. A write addressed by key, so it is stamped with the
+// client's agent like the other writes.
+func (c *Client) Outcome(ctx context.Context, key string, outcome string, opts ...*OutcomeOptions) (*OutcomeResult, error) {
+	in := struct {
+		identity
+		MemoryKey string `json:"memory_key,omitempty"`
+		MemoryID  string `json:"memory_id,omitempty"`
+		Outcome   string `json:"outcome"`
+		Weight    int    `json:"weight,omitempty"`
+		Source    string `json:"source,omitempty"`
+	}{identity: c.identity, MemoryKey: key, Outcome: outcome}
+	if len(opts) > 0 && opts[0] != nil {
+		in.MemoryID, in.Weight, in.Source = opts[0].MemoryID, opts[0].Weight, opts[0].Source
+	}
+	var out OutcomeResult
+	if err := c.call(ctx, "memory.outcome", in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

@@ -55,10 +55,14 @@ func main() {
 }
 ```
 
-`Set`, `Get`, `Search` and `Delete` on the client take the common inputs:
-`SetOptions{MemoryType, Tags}` and `SearchOptions{TopK, MemoryType, Tags}`.
+`Set`, `Get`, `Search`, `Ask` and `Delete` on the client take the common inputs:
+`SetOptions{MemoryType, Tags}`, `SearchOptions{TopK, MemoryType, Tags}` and
+`AskOptions{TopK, MemoryType, Tags, MaxAnswerChars, AllowSynthesis}`.
 `Search` returns the hits and `Degraded`, one note for each fallback the answer
-was served from. Every other input is on the
+was served from. `Ask` answers with a grounded `Answer`, the `MemoryKeys` it
+drew on, the ranked `Results` that fed it, and `Abstain` when the memories do
+not say; `Outcome(ctx, key, loom.OutcomeUsed)` records what the caller did with
+a cited memory, by key. Every other input is on the
 [grouped method](#grouped-operations), the past-time inputs (`known_as_of`,
 `as_of`, `as_of_basis`, `stated_dates_only`, `version`) and the review inputs
 (`reviewed_only`, `include_proposed`, `proposed`, `citations`) among them:
