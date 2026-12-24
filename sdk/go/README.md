@@ -60,9 +60,13 @@ func main() {
 `AskOptions{TopK, MemoryType, Tags, MaxAnswerChars, AllowSynthesis}`.
 `Search` returns the hits and `Degraded`, one note for each fallback the answer
 was served from. `Ask` answers with a grounded `Answer`, the `MemoryKeys` it
-drew on, the ranked `Results` that fed it, and `Abstain` when the memories do
-not say; `Outcome(ctx, key, loom.OutcomeUsed)` records what the caller did with
-a cited memory, by key. Every other input is on the
+drew on, the ranked `Results` that fed it, `Source` saying how it was served
+(`AskSourceSynthesized`, `AskSourceRecord`, `AskSourcePrecedent`,
+`AskSourceRetrievalOnly` or `AskSourceAbstained`), and `Abstain` when the
+memories do not say. On a retrieval-only ask `MemoryKeys` holds every recalled
+key, not citations. `Outcome(ctx, key, loom.OutcomeUsed, nil)` records what the
+caller did with a cited memory, by key or by `OutcomeOptions.MemoryID`. Every
+other input is on the
 [grouped method](#grouped-operations), the past-time inputs (`known_as_of`,
 `as_of`, `as_of_basis`, `stated_dates_only`, `version`) and the review inputs
 (`reviewed_only`, `include_proposed`, `proposed`, `citations`) among them:

@@ -71,13 +71,13 @@ func main() {
 | `Set(ctx, key, value, options)` | [`memory.set`](operations/memory.md#memoryset)       | Memory ID, version, and write status. Accepts JSON objects, arrays, strings, numbers, and booleans. |
 | `Get(ctx, key)`                 | [`memory.get`](operations/memory.md#memoryget)       | `Found` and the current value as `json.RawMessage`. A missing key returns `Found: false`.           |
 | `Search(ctx, query, options)`   | [`memory.search`](operations/memory.md#memorysearch) | Ranked memory excerpts. `SearchOptions` can limit the results by count, memory type, or tags.       |
-| `Ask(ctx, query, options)`     | [`memory.ask`](operations/memory.md#memoryask)       | A grounded answer with the keys it drew on; `Abstain` says the memories did not answer.            |
-| `Outcome(ctx, key, outcome, options)` | [`memory.outcome`](operations/memory.md#memoryoutcome) | Records `positive`, `negative`, or `used` against the key's row; `Recorded` says a live row took it. |
+| `Ask(ctx, query, options)`     | [`memory.ask`](operations/memory.md#memoryask)       | A grounded answer with the keys it drew on; `Source` says how it was served and `Abstain` says the memories did not answer. |
+| `Outcome(ctx, key, outcome, options)` | [`memory.outcome`](operations/memory.md#memoryoutcome) | Records `positive`, `negative`, or `used` against the key's row or `OutcomeOptions.MemoryID`; `Recorded` says a live row took it. |
 | `Delete(ctx, key)`              | [`memory.delete`](operations/memory.md#memorydelete) | `Found` and `Tombstoned` describe whether the operation found and retired a live value.             |
 
 ## Ask and close the loop
 
-`Ask` synthesizes a grounded answer from the caller's memories and reports the keys it drew on; the server abstains (`Abstain` true, `Answer` blank) when the memories do not say. `Outcome` then records what the caller did with a cited memory — `OutcomePositive` adds evidence, `OutcomeNegative` records harm, `OutcomeUsed` adds search-side reinforcement:
+`Ask` synthesizes a grounded answer from the caller's memories and reports the keys it drew on; `Source` says which way it was served — `AskSourceSynthesized`, `AskSourceRecord`, `AskSourcePrecedent`, or `AskSourceAbstained`, where the server abstains (`Abstain` true, `Answer` blank) because the memories do not say. With `AllowSynthesis` false the server returns `Source` `AskSourceRetrievalOnly`: the memories and no answer, so `MemoryKeys` holds every recalled key rather than citations. `Outcome` then records what the caller did with a cited memory — `OutcomePositive` adds evidence, `OutcomeNegative` records harm, `OutcomeUsed` adds search-side reinforcement — by key or, when the key may have moved, by `OutcomeOptions.MemoryID`:
 
 ```go
 answer, err := client.Ask(ctx, "Which day can we release?", nil)
@@ -88,9 +88,12 @@ if answer.Abstain {
 	fmt.Println("the memories do not say")
 } else {
 	fmt.Println(answer.Answer, answer.MemoryKeys)
-	for _, key := range answer.MemoryKeys {
-		if _, err := client.Outcome(ctx, key, loom.OutcomeUsed); err != nil {
-			log.Fatal(err)
+	// Retrieval-only asks return memories, not citations: nothing to report an outcome for.
+	if answer.Source != loom.AskSourceRetrievalOnly {
+		for _, key := range answer.MemoryKeys {
+			if _, err := client.Outcome(ctx, key, loom.OutcomeUsed, nil); err != nil {
+				log.Fatal(err)
+			}
 		}
 	}
 }

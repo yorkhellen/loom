@@ -159,8 +159,8 @@ func TestSearchSendsTheQueryAndReturnsTheHits(t *testing.T) {
 		"query": "when can I deploy?", "top_k": float64(2), "tags": []any{"ops"},
 	})
 	want := []SearchHit{
-		{MemoryKey: "deploy_window", MemoryType: "semantic", ContentExcerpt: "Deploys run Tue and Thu only.", Similarity: 0.9, Version: 7},
-		{MemoryKey: "freeze", MemoryType: "semantic", ContentExcerpt: "No deploys in December.", Similarity: 0.6},
+		{MemoryKey: "deploy_window", MemoryType: "semantic", ContentExcerpt: "Deploys run Tue and Thu only.", Distance: 0.1, Similarity: 0.9, Version: 7},
+		{MemoryKey: "freeze", MemoryType: "semantic", ContentExcerpt: "No deploys in December.", Distance: 0.4, Similarity: 0.6},
 	}
 	if !reflect.DeepEqual(out.Results, want) {
 		t.Errorf("results\n got: %+v\nwant: %+v", out.Results, want)

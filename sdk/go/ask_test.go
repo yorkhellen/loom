@@ -2,13 +2,16 @@ package loom
 
 import (
 	"context"
+	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 )
 
 func TestAskSendsTheQueryAndReturnsTheAnswer(t *testing.T) {
 	srv, rec := fakeServer(t, 200, `{
 		"answer":"Deploys run Tuesday and Thursday only.",
+		"source":"synthesized",
 		"abstain":false,
 		"memory_keys":["deploy_window","freeze"],
 		"results":[
@@ -22,8 +25,8 @@ func TestAskSendsTheQueryAndReturnsTheAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if rec.path != "/v1/memory.ask" {
-		t.Errorf("path = %s", rec.path)
+	if rec.method != http.MethodPost || rec.path != "/v1/memory.ask" {
+		t.Errorf("request line: %s %s", rec.method, rec.path)
 	}
 	assertBody(t, rec, map[string]any{
 		"org": "acme", "namespace": "support", "agent": "assistant",
@@ -31,6 +34,9 @@ func TestAskSendsTheQueryAndReturnsTheAnswer(t *testing.T) {
 	})
 	if out.Answer != "Deploys run Tuesday and Thursday only." {
 		t.Errorf("answer = %q", out.Answer)
+	}
+	if out.Source != AskSourceSynthesized {
+		t.Errorf("source = %q, want %q", out.Source, AskSourceSynthesized)
 	}
 	if out.Abstain {
 		t.Errorf("abstain = true, want false")
@@ -40,8 +46,8 @@ func TestAskSendsTheQueryAndReturnsTheAnswer(t *testing.T) {
 		t.Errorf("memory_keys = %v, want %v", out.MemoryKeys, wantKeys)
 	}
 	want := []SearchHit{
-		{MemoryKey: "deploy_window", MemoryType: "semantic", ContentExcerpt: "Deploys run Tue and Thu only.", Similarity: 0.9, Version: 7},
-		{MemoryKey: "freeze", MemoryType: "semantic", ContentExcerpt: "No deploys in December.", Similarity: 0.6},
+		{MemoryKey: "deploy_window", MemoryType: "semantic", ContentExcerpt: "Deploys run Tue and Thu only.", Distance: 0.1, Similarity: 0.9, Version: 7},
+		{MemoryKey: "freeze", MemoryType: "semantic", ContentExcerpt: "No deploys in December.", Distance: 0.4, Similarity: 0.6},
 	}
 	if !reflect.DeepEqual(out.Results, want) {
 		t.Errorf("results\n got: %+v\nwant: %+v", out.Results, want)
@@ -50,7 +56,7 @@ func TestAskSendsTheQueryAndReturnsTheAnswer(t *testing.T) {
 
 func TestAskReturnsTheAbstentionAndTheDegradedNotes(t *testing.T) {
 	srv, _ := fakeServer(t, 200, `{
-		"answer":null,"abstain":true,"abstain_reason":"the memories do not say",
+		"answer":null,"source":"abstained","abstain":true,"abstain_reason":"the memories do not say",
 		"memory_keys":[],"results":[],
 		"degraded":["memory.search: read_your_writes_unchecked (Timeout)"]
 	}`, nil)
@@ -61,6 +67,9 @@ func TestAskReturnsTheAbstentionAndTheDegradedNotes(t *testing.T) {
 	}
 	if !out.Abstain {
 		t.Errorf("abstain = false, want true")
+	}
+	if out.Source != AskSourceAbstained {
+		t.Errorf("source = %q, want %q", out.Source, AskSourceAbstained)
 	}
 	if out.Answer != "" {
 		t.Errorf("answer = %q, want blank on an abstention", out.Answer)
@@ -86,7 +95,8 @@ func TestAskWithoutOptionsSendsOnlyTheQuery(t *testing.T) {
 
 func TestAskRetrievalOnlyReturnsTheMemories(t *testing.T) {
 	srv, rec := fakeServer(t, 200, `{
-		"answer":null,"abstain":false,"memory_keys":[],
+		"answer":null,"source":"retrieval_only","abstain":false,
+		"memory_keys":["deploy_window"],
 		"results":[{"memory_key":"deploy_window","memory_type":"semantic","content_excerpt":"Deploys run Tue and Thu only.","similarity":0.9,"version":7}]
 	}`, nil)
 
@@ -102,6 +112,14 @@ func TestAskRetrievalOnlyReturnsTheMemories(t *testing.T) {
 	if out.Answer != "" {
 		t.Errorf("answer = %q, want none with allow_synthesis=false", out.Answer)
 	}
+	// A retrieval_only answer is neither an abstention nor a synthesized answer:
+	// the source is what tells the caller its MemoryKeys are recalls, not citations.
+	if out.Source != AskSourceRetrievalOnly {
+		t.Errorf("source = %q, want %q", out.Source, AskSourceRetrievalOnly)
+	}
+	if out.Abstain {
+		t.Errorf("abstain = true, want false on a retrieval_only answer")
+	}
 	if len(out.Results) != 1 || out.Results[0].MemoryKey != "deploy_window" {
 		t.Errorf("results = %+v", out.Results)
 	}
@@ -110,13 +128,13 @@ func TestAskRetrievalOnlyReturnsTheMemories(t *testing.T) {
 func TestOutcomeRecordsTheKey(t *testing.T) {
 	srv, rec := fakeServer(t, 200, `{"recorded":true,"evidence_count_after":4,"quarantined":false}`, nil)
 
-	out, err := newClient(srv).Outcome(context.Background(), "deploy_window", OutcomeUsed)
+	out, err := newClient(srv).Outcome(context.Background(), "deploy_window", OutcomeUsed, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if rec.path != "/v1/memory.outcome" {
-		t.Errorf("path = %s", rec.path)
+	if rec.method != http.MethodPost || rec.path != "/v1/memory.outcome" {
+		t.Errorf("request line: %s %s", rec.method, rec.path)
 	}
 	assertBody(t, rec, map[string]any{
 		"org": "acme", "namespace": "support", "agent": "assistant",
@@ -144,10 +162,48 @@ func TestOutcomeAddressesByIDAndCarriesTheOptions(t *testing.T) {
 	}
 }
 
+func TestOutcomeSendsBothAddressesWhenBothAreSet(t *testing.T) {
+	srv, rec := fakeServer(t, 200, `{"recorded":true,"evidence_count_after":3}`, nil)
+
+	if _, err := newClient(srv).Outcome(context.Background(), "deploy_window", OutcomePositive,
+		&OutcomeOptions{MemoryID: "m-9"}); err != nil {
+		t.Fatal(err)
+	}
+	// The server resolves memory_id first; the key still rides along.
+	assertBody(t, rec, map[string]any{
+		"org": "acme", "namespace": "support", "agent": "assistant",
+		"memory_id": "m-9", "memory_key": "deploy_window", "outcome": "positive",
+	})
+}
+
+func TestOutcomeReportsARowNoLiveMemoryTook(t *testing.T) {
+	srv, _ := fakeServer(t, 200, `{"recorded":false,"evidence_count_after":0,"quarantined":false}`, nil)
+
+	out, err := newClient(srv).Outcome(context.Background(), "deploy_window", OutcomeUsed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Recorded {
+		t.Errorf("recorded = true, want false for a key with no live row")
+	}
+}
+
+func TestOutcomeWithoutAnAddressFailsBeforeARequest(t *testing.T) {
+	srv, rec := fakeServer(t, 200, `{"recorded":true,"evidence_count_after":1}`, nil)
+
+	_, err := newClient(srv).Outcome(context.Background(), "", OutcomeUsed, nil)
+	if err == nil || !strings.Contains(err.Error(), "memory.outcome") {
+		t.Fatalf("err = %v, want an error naming memory.outcome", err)
+	}
+	if rec.path != "" {
+		t.Errorf("a call with no address sent a request to %s", rec.path)
+	}
+}
+
 func TestOutcomeWithoutOptionsSendsOnlyTheKeyAndOutcome(t *testing.T) {
 	srv, rec := fakeServer(t, 200, `{"recorded":true,"evidence_count_after":1,"quarantined":false}`, nil)
 
-	if _, err := New(Config{BaseURL: srv.URL, Org: "acme", Namespace: "support"}).Outcome(context.Background(), "freeze", OutcomePositive); err != nil {
+	if _, err := New(Config{BaseURL: srv.URL, Org: "acme", Namespace: "support"}).Outcome(context.Background(), "freeze", OutcomePositive, nil); err != nil {
 		t.Fatal(err)
 	}
 	assertBody(t, rec, map[string]any{"org": "acme", "namespace": "support", "memory_key": "freeze", "outcome": "positive"})

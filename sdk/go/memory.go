@@ -3,6 +3,7 @@ package loom
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 )
 
 // SetOptions are optional fields of memory.set.
@@ -87,6 +88,7 @@ type SearchHit struct {
 	MemoryKey      string  `json:"memory_key"`
 	MemoryType     string  `json:"memory_type"`
 	ContentExcerpt string  `json:"content_excerpt"`
+	Distance       float64 `json:"distance"`
 	Similarity     float64 `json:"similarity"`
 	Version        int64   `json:"version"`
 	// Origin says where a decision came from: meeting, chat, document or recorded; empty
@@ -151,25 +153,49 @@ func (c *Client) Delete(ctx context.Context, key string) (*DeleteResult, error) 
 	return &out, nil
 }
 
+// Outcome is the outcome Client.Outcome records.
+type Outcome string
+
 // Outcome values for Client.Outcome.
 const (
 	// OutcomePositive adds evidence to the row.
-	OutcomePositive = "positive"
+	OutcomePositive Outcome = "positive"
 	// OutcomeNegative records harm and counts toward the auto-quarantine threshold.
-	OutcomeNegative = "negative"
+	OutcomeNegative Outcome = "negative"
 	// OutcomeUsed adds search-side reinforcement.
-	OutcomeUsed = "used"
+	OutcomeUsed Outcome = "used"
+)
+
+// AskSource is how memory.ask served the answer; see the AskSource values.
+type AskSource string
+
+// AskSource values for AskResult.Source.
+const (
+	// AskSourceSynthesized is an answer the synthesizer wrote from the cited keys.
+	AskSourceSynthesized AskSource = "synthesized"
+	// AskSourceRetrievalOnly carries the recalled memories and no answer, because
+	// AllowSynthesis was false or synthesis was skipped. MemoryKeys then holds
+	// every recalled key rather than citations.
+	AskSourceRetrievalOnly AskSource = "retrieval_only"
+	// AskSourceAbstained is an ask the memories did not answer.
+	AskSourceAbstained AskSource = "abstained"
+	// AskSourceRecord is an answer from an exact record, not from synthesis.
+	AskSourceRecord AskSource = "record"
+	// AskSourcePrecedent is the earlier answer to this question, served because
+	// its evidence is byte-identical.
+	AskSourcePrecedent AskSource = "precedent"
 )
 
 // AskOptions are optional fields of memory.ask.
 type AskOptions struct {
 	// TopK caps the candidates recalled for synthesis; zero lets the server use 15.
 	TopK int
-	// MemoryType restricts the read to one type; blank searches every searchable type.
+	// MemoryType restricts the read to one type, as Search's does: blank asks over
+	// facts (reflections excluded), "reflection" over past runs' process lessons.
 	MemoryType string
 	// Tags keeps only rows carrying any of these tags.
 	Tags []string
-	// MaxAnswerChars caps the synthesized answer length; zero lets the server decide.
+	// MaxAnswerChars caps the answer length; zero leaves the server's default (unbounded).
 	MaxAnswerChars int
 	// AllowSynthesis, when false, returns the recalled memories without an answer.
 	AllowSynthesis *bool
@@ -177,16 +203,20 @@ type AskOptions struct {
 
 // AskResult is what memory.ask answers.
 type AskResult struct {
-	// Answer is the synthesized answer; blank when the server abstained.
+	// Answer is the answer; blank when the server abstained or ran retrieval_only.
 	Answer string `json:"answer"`
+	// Source says how the answer was served: one of the AskSource values. It is
+	// AskSourceRetrievalOnly on an ask that returned memories only, where Abstain
+	// is false and Answer is blank.
+	Source AskSource `json:"source"`
 	// Abstain is true when the server answered nothing because the memories did not say.
 	Abstain bool `json:"abstain"`
-	// AbstainReason says why the server abstained, when it did.
+	// AbstainReason says why the server abstained, or why synthesis was skipped, when it was.
 	AbstainReason string `json:"abstain_reason"`
-	// MemoryKeys are the memories the answer drew on, best first.
+	// MemoryKeys are the memories the answer drew on; every recalled key on a
+	// retrieval_only answer.
 	MemoryKeys []string `json:"memory_keys"`
-	// Results are the ranked memories recalled for synthesis, best first; an ask
-	// with AllowSynthesis false returns these without an Answer.
+	// Results are the ranked memories recalled for synthesis, best first.
 	Results []SearchHit `json:"results"`
 	// Degraded names each fallback the answer was served from; nil when there was none.
 	Degraded []string `json:"degraded"`
@@ -194,7 +224,10 @@ type AskResult struct {
 
 // Ask answers query with a synthesis grounded in the caller's memories: the
 // answer, the keys it drew on, and the ranked recall that fed it. The server
-// abstains (Abstain true, Answer blank) when the memories do not say.
+// abstains (Abstain true, Answer blank) when the memories do not say. With
+// AllowSynthesis false it returns the memories alone: Source is
+// AskSourceRetrievalOnly, Answer is blank and Abstain is false, so read Source
+// before treating MemoryKeys as citations.
 func (c *Client) Ask(ctx context.Context, query string, opts *AskOptions) (*AskResult, error) {
 	in := struct {
 		identity
@@ -218,17 +251,20 @@ func (c *Client) Ask(ctx context.Context, query string, opts *AskOptions) (*AskR
 
 // OutcomeOptions are optional fields of memory.outcome.
 type OutcomeOptions struct {
-	// MemoryID addresses the row by stable id; blank addresses it by Key.
+	// MemoryID addresses the row by stable id; blank addresses it by Key, and the
+	// server resolves MemoryID first when both are set.
 	MemoryID string
 	// Weight is how many events the outcome counts as; zero uses 1.
 	Weight int
-	// Source names where the outcome was decided; blank lets the server decide.
+	// Source is a caller-supplied tag naming where the outcome came from, kept on
+	// the row's ledger; blank records none.
 	Source string
 }
 
 // OutcomeResult is what memory.outcome answers.
 type OutcomeResult struct {
-	// Recorded is false when no live row of the key was found to record against.
+	// Recorded is false when no live row of the key was found to record against,
+	// or the usage write failed.
 	Recorded bool `json:"recorded"`
 	// EvidenceCountAfter is the row's evidence count after the outcome applied.
 	EvidenceCountAfter int64 `json:"evidence_count_after"`
@@ -236,11 +272,13 @@ type OutcomeResult struct {
 	Quarantined bool `json:"quarantined"`
 }
 
-// Outcome records what the caller did with a memory the answer cited, by key:
-// OutcomePositive adds evidence, OutcomeNegative records harm, OutcomeUsed adds
-// search-side reinforcement. A write addressed by key, so it is stamped with the
-// client's agent like the other writes.
-func (c *Client) Outcome(ctx context.Context, key string, outcome string, opts ...*OutcomeOptions) (*OutcomeResult, error) {
+// Outcome records what the caller did with a memory the answer cited, by key or
+// by MemoryID: OutcomePositive adds evidence, OutcomeNegative records harm,
+// OutcomeUsed adds search-side reinforcement. Key must not be blank unless
+// opts carries a MemoryID. The call is stamped with the client's agent, as the
+// other writes are, so it resolves a key to that agent's row.
+func (c *Client) Outcome(ctx context.Context, key string, outcome Outcome, opts *OutcomeOptions) (*OutcomeResult, error) {
+	const op = "memory.outcome"
 	in := struct {
 		identity
 		MemoryKey string `json:"memory_key,omitempty"`
@@ -248,12 +286,17 @@ func (c *Client) Outcome(ctx context.Context, key string, outcome string, opts .
 		Outcome   string `json:"outcome"`
 		Weight    int    `json:"weight,omitempty"`
 		Source    string `json:"source,omitempty"`
-	}{identity: c.identity, MemoryKey: key, Outcome: outcome}
-	if len(opts) > 0 && opts[0] != nil {
-		in.MemoryID, in.Weight, in.Source = opts[0].MemoryID, opts[0].Weight, opts[0].Source
+	}{identity: c.identity, MemoryKey: key, Outcome: string(outcome)}
+	if opts != nil {
+		in.MemoryID, in.Weight, in.Source = opts.MemoryID, opts.Weight, opts.Source
+	}
+	// Neither address would send a body the server answers without recording
+	// anything, so refuse it here.
+	if in.MemoryKey == "" && in.MemoryID == "" {
+		return nil, fmt.Errorf("%s: memory key or OutcomeOptions.MemoryID must be set", op)
 	}
 	var out OutcomeResult
-	if err := c.call(ctx, "memory.outcome", in, &out); err != nil {
+	if err := c.call(ctx, op, in, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
