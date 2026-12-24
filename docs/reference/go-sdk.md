@@ -77,7 +77,7 @@ func main() {
 
 ## Ask and close the loop
 
-`Ask` synthesizes a grounded answer from the caller's memories and reports the keys it drew on; `Source` says which way it was served — `AskSourceSynthesized`, `AskSourceRecord`, `AskSourcePrecedent`, or `AskSourceAbstained`, where the server abstains (`Abstain` true, `Answer` blank) because the memories do not say. With `AllowSynthesis` false the server returns `Source` `AskSourceRetrievalOnly`: the memories and no answer, so `MemoryKeys` holds every recalled key rather than citations. `Outcome` then records what the caller did with a cited memory — `OutcomePositive` adds evidence, `OutcomeNegative` records harm, `OutcomeUsed` adds search-side reinforcement — by key or, when the key may have moved, by `OutcomeOptions.MemoryID`:
+`Ask` synthesizes a grounded answer from the caller's memories and reports the keys it drew on; `Source` says which way it was served — `AskSourceSynthesized`, `AskSourceRecord`, `AskSourcePrecedent`, or `AskSourceAbstained`, where the server abstains (`Abstain` true, `Answer` blank) because the memories do not say. With `AllowSynthesis` false the server returns `Source` `AskSourceRetrievalOnly`: the memories and no answer, so `MemoryKeys` holds every recalled key rather than citations. `Outcome` then records what the caller did with a cited memory — `OutcomePositive` adds evidence, `OutcomeNegative` records harm, `OutcomeUsed` adds search-side reinforcement — by key or, when the key may have moved, by `OutcomeOptions.MemoryID`. `Recorded` is false when no live row of the addressed memory took the outcome, so a key that moved or was retired reports it rather than failing:
 
 ```go
 answer, err := client.Ask(ctx, "Which day can we release?", nil)
@@ -91,8 +91,13 @@ if answer.Abstain {
 	// Retrieval-only asks return memories, not citations: nothing to report an outcome for.
 	if answer.Source != loom.AskSourceRetrievalOnly {
 		for _, key := range answer.MemoryKeys {
-			if _, err := client.Outcome(ctx, key, loom.OutcomeUsed, nil); err != nil {
+			out, err := client.Outcome(ctx, key, loom.OutcomeUsed, nil)
+			if err != nil {
 				log.Fatal(err)
+			}
+			// Recorded is false when no live row of the key took the outcome.
+			if !out.Recorded {
+				fmt.Println("no live memory took the outcome for", key)
 			}
 		}
 	}
